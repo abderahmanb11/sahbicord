@@ -1,0 +1,497 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Hardened Primitives
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidColor(color) {
+      return color is string && color.size() == 7 && color.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidAvatarUrl(url) {
+      return url == null || (
+        url is string &&
+        url.size() >= 1 &&
+        url.size() <= 500 &&
+        (url.matches('^https://.*') || url.matches('^/uploads/.*'))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email.lower() == 'abdoobenhadi1@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveMember() {
+      return isAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/members/$(request.auth.uid)).data.banned == false
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // Validation Blueprints
+    // ------------------------------------------------------------------
+    function isValidServerMeta(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'ownerId', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 24 &&
+        isValidId(data.ownerId) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRole(data, uid) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'createdAt']) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMember(data, uid) {
+      return data.keys().hasAll([
+          'id', 'username', 'color', 'avatarUrl', 'statusText',
+          'role', 'banned', 'online', 'joinMethod', 'joinRef',
+          'lastSeen', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'username', 'color', 'avatarUrl', 'statusText',
+          'role', 'banned', 'online', 'joinMethod', 'joinRef',
+          'lastSeen', 'createdAt'
+        ]) &&
+        data.id == uid &&
+        isValidId(data.id) &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 24 &&
+        isValidColor(data.color) &&
+        isValidAvatarUrl(data.avatarUrl) &&
+        data.statusText is string && data.statusText.size() <= 40 &&
+        data.role in ['admin', 'member'] &&
+        data.banned is bool &&
+        data.online is bool &&
+        data.joinMethod in ['admin', 'invite', 'allowlist'] &&
+        data.joinRef is string && data.joinRef.size() <= 128 &&
+        data.lastSeen is timestamp &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidInvite(data, code) {
+      return data.keys().hasAll(['code', 'createdBy', 'createdAt', 'usedBy', 'usedByName', 'usedAt']) &&
+        data.keys().hasOnly(['code', 'createdBy', 'createdAt', 'usedBy', 'usedByName', 'usedAt']) &&
+        data.code == code &&
+        isValidCode(data.code) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        (data.usedBy == null || isValidId(data.usedBy)) &&
+        (data.usedByName == null || (data.usedByName is string && data.usedByName.size() >= 2 && data.usedByName.size() <= 24)) &&
+        (data.usedAt == null || data.usedAt is timestamp);
+    }
+
+    function isValidAllowlist(data) {
+      return data.keys().hasAll(['email', 'label', 'addedBy', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'label', 'addedBy', 'createdAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 24 &&
+        isValidId(data.addedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidChannel(data, channelId) {
+      return data.keys().hasAll(['id', 'name', 'type', 'topic', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'name', 'type', 'topic', 'createdBy', 'createdAt']) &&
+        data.id == channelId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 24 &&
+        data.type in ['text', 'voice'] &&
+        data.topic is string && data.topic.size() <= 100 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAttachment(att) {
+      return att == null || (
+        att is map &&
+        att.keys().hasAll(['url', 'type', 'name']) &&
+        att.keys().hasOnly(['url', 'type', 'name']) &&
+        att.url is string && att.url.size() >= 1 && att.url.size() <= 500 &&
+        (att.url.matches('^https://.*') || att.url.matches('^/uploads/.*')) &&
+        att.type in ['image', 'video', 'file'] &&
+        att.name is string && att.name.size() >= 1 && att.name.size() <= 120
+      );
+    }
+
+    function isValidReply(rep) {
+      return rep == null || (
+        rep is map &&
+        rep.keys().hasAll(['id', 'username', 'text']) &&
+        rep.keys().hasOnly(['id', 'username', 'text']) &&
+        isValidId(rep.id) &&
+        rep.username is string && rep.username.size() >= 1 && rep.username.size() <= 24 &&
+        rep.text is string && rep.text.size() <= 100
+      );
+    }
+
+    function isValidMessage(data, channelId, messageId) {
+      return data.keys().hasAll([
+          'id', 'channelId', 'userId', 'username', 'color',
+          'avatarUrl', 'isAdmin', 'text', 'attachment',
+          'replyTo', 'reactions', 'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'channelId', 'userId', 'username', 'color',
+          'avatarUrl', 'isAdmin', 'text', 'attachment',
+          'replyTo', 'reactions', 'timestamp'
+        ]) &&
+        data.id == messageId &&
+        isValidId(data.id) &&
+        data.channelId == channelId &&
+        isValidId(data.channelId) &&
+        isValidId(data.userId) &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 24 &&
+        isValidColor(data.color) &&
+        isValidAvatarUrl(data.avatarUrl) &&
+        data.isAdmin is bool &&
+        data.text is string && data.text.size() <= 2000 &&
+        isValidAttachment(data.attachment) &&
+        isValidReply(data.replyTo) &&
+        data.reactions is map && data.reactions.size() <= 10 &&
+        data.timestamp is timestamp;
+    }
+
+    function isValidVoiceParticipant(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'username', 'color', 'avatarUrl',
+          'muted', 'deafened', 'speaking', 'videoOn', 'screenSharing', 'joinedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'color', 'avatarUrl',
+          'muted', 'deafened', 'speaking', 'videoOn', 'screenSharing', 'joinedAt'
+        ]) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 24 &&
+        isValidColor(data.color) &&
+        isValidAvatarUrl(data.avatarUrl) &&
+        data.muted is bool &&
+        data.deafened is bool &&
+        data.speaking is bool &&
+        data.videoOn is bool &&
+        data.screenSharing is bool &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidVoiceSignal(data) {
+      return data.keys().hasAll(['fromUid', 'toUid', 'type', 'payload', 'createdAt']) &&
+        data.keys().hasOnly(['fromUid', 'toUid', 'type', 'payload', 'createdAt']) &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.type in ['offer', 'answer', 'candidate'] &&
+        data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 24000 &&
+        data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // /meta/server (Server configuration)
+    // ------------------------------------------------------------------
+    match /meta/{docId} {
+      allow get: if isVerified() && docId == 'server';
+      allow list: if false;
+      allow create: if isAdmin() &&
+        docId == 'server' &&
+        isValidServerMeta(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        docId == 'server' &&
+        isValidServerMeta(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // /admins/{uid}
+    // ------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(uid) &&
+        isValidAdminRole(incoming(), uid) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------
+    // /usersPrivate/{uid} (PII Isolated)
+    // ------------------------------------------------------------------
+    match /usersPrivate/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidUserPrivate(incoming(), uid) &&
+        incoming().email == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // ------------------------------------------------------------------
+    // /members/{uid} (Public crew directory - no PII)
+    // ------------------------------------------------------------------
+    match /members/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isActiveMember());
+      allow list: if isActiveMember();
+      allow create: if isVerified() &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidMember(incoming(), uid) &&
+        incoming().banned == false &&
+        incoming().createdAt == request.time &&
+        incoming().lastSeen == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().role == 'admin' &&
+            incoming().joinMethod == 'admin'
+          ) ||
+          (
+            incoming().role == 'member' &&
+            incoming().joinMethod == 'invite' &&
+            isValidCode(incoming().joinRef) &&
+            exists(/databases/$(database)/documents/invites/$(incoming().joinRef)) &&
+            get(/databases/$(database)/documents/invites/$(incoming().joinRef)).data.usedBy == null &&
+            getAfter(/databases/$(database)/documents/invites/$(incoming().joinRef)).data.usedBy == request.auth.uid
+          ) ||
+          (
+            incoming().role == 'member' &&
+            incoming().joinMethod == 'allowlist' &&
+            isValidId(incoming().joinRef) &&
+            exists(/databases/$(database)/documents/allowlist/$(incoming().joinRef)) &&
+            get(/databases/$(database)/documents/allowlist/$(incoming().joinRef)).data.email == request.auth.token.email.lower()
+          )
+        );
+      allow update: if isVerified() &&
+        isValidId(uid) &&
+        isValidMember(incoming(), uid) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().joinMethod == existing().joinMethod &&
+        incoming().joinRef == existing().joinRef &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['banned', 'lastSeen']) &&
+            incoming().role == existing().role
+          ) ||
+          (
+            request.auth.uid == uid &&
+            existing().banned == false &&
+            incoming().banned == existing().banned &&
+            incoming().role == existing().role &&
+            incoming().lastSeen == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'color', 'avatarUrl', 'statusText', 'online', 'lastSeen'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------
+    // /invites/{code}
+    // ------------------------------------------------------------------
+    match /invites/{code} {
+      allow get: if isVerified() && isValidCode(code);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidCode(code) &&
+        isValidInvite(incoming(), code) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().usedBy == null &&
+        incoming().usedByName == null &&
+        incoming().usedAt == null &&
+        incoming().createdAt == request.time;
+      allow update: if isVerified() &&
+        isValidCode(code) &&
+        isValidInvite(incoming(), code) &&
+        existing().usedBy == null &&
+        incoming().code == existing().code &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().usedBy == request.auth.uid &&
+        incoming().usedByName is string &&
+        incoming().usedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['usedBy', 'usedByName', 'usedAt']) &&
+        existsAfter(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.joinRef == code;
+      allow delete: if isAdmin() && isValidCode(code);
+    }
+
+    // ------------------------------------------------------------------
+    // /allowlist/{entryId} (Admin-managed pre-approved friend emails)
+    // ------------------------------------------------------------------
+    match /allowlist/{entryId} {
+      allow get: if isVerified() && isValidId(entryId) && (
+        isAdmin() || existing().email == request.auth.token.email.lower()
+      );
+      allow list: if isVerified() && (
+        isAdmin() || resource.data.email == request.auth.token.email.lower()
+      );
+      allow create: if isAdmin() &&
+        isValidId(entryId) &&
+        isValidAllowlist(incoming()) &&
+        incoming().addedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // ------------------------------------------------------------------
+    // /channels/{channelId} & /messages/{messageId}
+    // ------------------------------------------------------------------
+    match /channels/{channelId} {
+      allow get: if isActiveMember() && isValidId(channelId);
+      allow list: if isActiveMember();
+      allow create: if isAdmin() &&
+        isValidId(channelId) &&
+        isValidChannel(incoming(), channelId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(channelId) &&
+        isValidChannel(incoming(), channelId) &&
+        incoming().id == existing().id &&
+        incoming().type == existing().type &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'topic']);
+      allow delete: if isAdmin() && isValidId(channelId);
+
+      match /messages/{messageId} {
+        allow get: if isActiveMember() && isValidId(channelId) && isValidId(messageId);
+        allow list: if isActiveMember();
+        allow create: if isActiveMember() &&
+          isValidId(channelId) &&
+          isValidId(messageId) &&
+          isValidMessage(incoming(), channelId, messageId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().isAdmin == isAdmin() &&
+          incoming().timestamp == request.time &&
+          (incoming().text.size() > 0 || incoming().attachment != null) &&
+          exists(/databases/$(database)/documents/channels/$(channelId));
+        allow update: if isActiveMember() &&
+          isValidId(channelId) &&
+          isValidId(messageId) &&
+          isValidMessage(incoming(), channelId, messageId) &&
+          incoming().id == existing().id &&
+          incoming().channelId == existing().channelId &&
+          incoming().userId == existing().userId &&
+          incoming().isAdmin == existing().isAdmin &&
+          incoming().timestamp == existing().timestamp &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['reactions']);
+        allow delete: if isActiveMember() &&
+          isValidId(channelId) &&
+          isValidId(messageId) &&
+          (isAdmin() || existing().userId == request.auth.uid);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // /voiceRooms/{channelId}/participants & /signals
+    // ------------------------------------------------------------------
+    match /voiceRooms/{channelId}/participants/{uid} {
+      allow get: if isActiveMember() && isValidId(channelId) && isValidId(uid);
+      allow list: if isActiveMember();
+      allow create: if isActiveMember() &&
+        isValidId(channelId) &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidVoiceParticipant(incoming(), uid) &&
+        incoming().joinedAt == request.time &&
+        exists(/databases/$(database)/documents/channels/$(channelId));
+      allow update: if isActiveMember() &&
+        isValidId(channelId) &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidVoiceParticipant(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().joinedAt == existing().joinedAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['muted', 'deafened', 'speaking', 'videoOn', 'screenSharing', 'username', 'color', 'avatarUrl']);
+      allow delete: if isActiveMember() &&
+        isValidId(channelId) &&
+        isValidId(uid) &&
+        (request.auth.uid == uid || isAdmin());
+    }
+
+    match /voiceRooms/{channelId}/signals/{signalId} {
+      allow get: if isActiveMember() &&
+        isValidId(channelId) &&
+        isValidId(signalId) &&
+        (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdmin());
+      allow list: if isActiveMember() && (
+        resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid
+      );
+      allow create: if isActiveMember() &&
+        isValidId(channelId) &&
+        isValidId(signalId) &&
+        isValidVoiceSignal(incoming()) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/channels/$(channelId));
+      allow update: if false;
+      allow delete: if isActiveMember() &&
+        isValidId(channelId) &&
+        isValidId(signalId) &&
+        (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdmin());
+    }
+  }
+}

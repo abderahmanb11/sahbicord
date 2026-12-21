@@ -1,0 +1,6 @@
+{
+  "name": "SahbiCord",
+  "description": "Private Discord-style hangout space for friends with real-time text channels, voice rooms, media sharing, and invite-only admin controls.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
